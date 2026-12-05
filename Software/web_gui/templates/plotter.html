@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RP2040 Live Data Plotter</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body class="popout-page">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">RP2040 Live Data Plotter</span>
+      <span class="chip" id="popout-mode-badge">UART</span>
+      <span class="counter" id="popout-sample-count">0 samples</span>
+    </div>
+
+    <div class="toolbar">
+      <label class="inline-label" for="popout-range-mode">Range</label>
+      <select id="popout-range-mode" class="input-ctrl compact">
+        <option value="window" selected>Sampled (Window)</option>
+        <option value="all">All (Totalize)</option>
+      </select>
+      <label class="inline-label" for="popout-scale-mode">Scale</label>
+      <select id="popout-scale-mode" class="input-ctrl compact">
+        <option value="stacked" selected>Per-Ch Auto (Stacked)</option>
+        <option value="shared">Shared Auto</option>
+      </select>
+      <button id="popout-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+      <button id="popout-export-btn" class="btn btn-secondary" type="button">Export CSV</button>
+    </div>
+  </header>
+
+  <main class="popout-main">
+    <div id="popout-legend" class="plot-legend"></div>
+    <div class="popout-canvas-wrap">
+      <canvas id="popout-canvas"></canvas>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const COLORS = ["#58a6ff", "#3fb950", "#f0883e", "#bc8cff", "#f2cc60", "#ff7b72"];
+      const modeBadge = document.getElementById("popout-mode-badge");
+      const sampleCountEl = document.getElementById("popout-sample-count");
+      const rangeModeSel = document.getElementById("popout-range-mode");
+      const scaleModeSel = document.getElementById("popout-scale-mode");
+      const clearBtn = document.getElementById("popout-clear-btn");
+      const exportBtn = document.getElementById("popout-export-btn");
+      const legendEl = document.getElementById("popout-legend");
+      const canvas = document.getElementById("popout-canvas");
+
+      let mode = "UART";
+      let samples = [];
+      let units = [];
+      let windowSize = 100;
+      const hiddenCh = new Set();
+
+      const bc = new BroadcastChannel("rp2040_plotter");
+
+      function fmtVal(v) {
+        return Math.abs(v) >= 1000 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(3);
+      }
+
+      function fmtAxis(v) {
+        if (Math.abs(v) >= 1000) return v.toFixed(0);
+        if (Math.abs(v) >= 10) return v.toFixed(1);
+        return v.toFixed(2);
+      }
+
+      function renderLegend() {
+        legendEl.innerHTML = "";
+        if (samples.length === 0) return;
+        const latest = samples[samples.length - 1].values;
+        latest.forEach((v, idx) => {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "plot-ch-pill" + (hiddenCh.has(idx) ? " muted" : "");
+          pill.title = "Click to toggle channel visibility";
+          const color = COLORS[idx % COLORS.length];
+          const unitStr = units[idx] ? ` ${units[idx]}` : "";
+          pill.innerHTML = `<i class="plot-ch-dot" style="background:${color}"></i>CH${idx}: ${fmtVal(v)}${unitStr}`;
+          pill.addEventListener("click", () => {
+            if (hiddenCh.has(idx)) hiddenCh.delete(idx);
+            else hiddenCh.add(idx);
+            renderLegend();
+            draw();
+          });
+          legendEl.appendChild(pill);
+        });
+      }
+
+      function getVisibleSamples() {
+        if (rangeModeSel.value === "all") return samples;
+        return samples.length > windowSize ? samples.slice(-windowSize) : samples;
+      }
+
+      function updateCountLabel() {
+        const total = samples.length;
+        if (rangeModeSel.value === "window") {
+          const shown = Math.min(total, windowSize);
+          sampleCountEl.textContent = total > windowSize ? `${shown} / ${total} samples` : `${total} samples`;
+        } else {
+          sampleCountEl.textContent = `${total} samples (All)`;
+        }
+      }
+
+      function draw() {
+        const dpr = window.devicePixelRatio || 1;
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        if (w <= 0 || h <= 0) return;
+
+        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+          canvas.width = Math.floor(w * dpr);
+          canvas.height = Math.floor(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+
+        const visibleSamples = getVisibleSamples();
+        if (visibleSamples.length === 0) {
+          ctx.fillStyle = "#8b949e";
+          ctx.font = '13px "Segoe UI", sans-serif';
+          ctx.fillText("Waiting for samples from main Protocol Tester window...", 20, h / 2);
+          return;
+        }
+
+        let maxCh = 0;
+        visibleSamples.forEach((s) => { maxCh = Math.max(maxCh, s.values.length); });
+        const visibleChs = [];
+        for (let ch = 0; ch < maxCh; ch++) {
+          if (!hiddenCh.has(ch)) visibleChs.push(ch);
+        }
+        if (visibleChs.length === 0) {
+          ctx.fillStyle = "#8b949e";
+          ctx.font = '13px "Segoe UI", sans-serif';
+          ctx.fillText("All channels hidden — click a CH pill above to show", 20, h / 2);
+          return;
+        }
+
+        const n = visibleSamples.length;
+        const padL = 62, padR = 14;
+        const gw = Math.max(10, w - padL - padR);
+        const xStep = n > 1 ? gw / (n - 1) : gw;
+        const drawStride = Math.max(1, Math.floor(n / (gw * 2)));
+
+        if (scaleModeSel.value === "stacked") {
+          const laneGap = 8;
+          const laneH = Math.max(30, (h - laneGap * (visibleChs.length + 1)) / visibleChs.length);
+          visibleChs.forEach((ch, laneIdx) => {
+            const top = laneGap + laneIdx * (laneH + laneGap);
+            let minV = Infinity, maxV = -Infinity;
+            for (let i = 0; i < n; i++) {
+              const v = visibleSamples[i].values[ch];
+              if (v === undefined) continue;
+              if (v < minV) minV = v;
+              if (v > maxV) maxV = v;
+            }
+            if (!Number.isFinite(minV)) return;
+            if (minV === maxV) {
+              minV -= 1; maxV += 1;
+            } else {
+              const sp = maxV - minV;
+              minV -= sp * 0.1; maxV += sp * 0.1;
+            }
+
+            ctx.strokeStyle = "#1f2733";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(padL, top, gw, laneH);
+            ctx.beginPath();
+            ctx.moveTo(padL, top + laneH / 2);
+            ctx.lineTo(padL + gw, top + laneH / 2);
+            ctx.stroke();
+
+            const color = COLORS[ch % COLORS.length];
+            ctx.fillStyle = color;
+            ctx.font = '10px "Cascadia Code", Consolas, monospace';
+            ctx.fillText(`CH${ch}`, 6, top + laneH / 2 + 3);
+            ctx.fillStyle = "#8b949e";
+            ctx.fillText(fmtAxis(maxV), 6, top + 10);
+            ctx.fillText(fmtAxis(minV), 6, top + laneH - 2);
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            let started = false;
+            for (let i = 0; i < n; i += drawStride) {
+              const v = visibleSamples[i].values[ch];
+              if (v === undefined) continue;
+              const x = padL + (n > 1 ? i * xStep : gw / 2);
+              const y = top + laneH - ((v - minV) / (maxV - minV)) * laneH;
+              if (!started) { ctx.moveTo(x, y); started = true; }
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          });
+          return;
+        }
+
+        const padT = 14, padB = 16;
+        const gh = Math.max(10, h - padT - padB);
+        ctx.strokeStyle = "#1f2733";
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i++) {
+          const y = padT + (gh * i) / 4;
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(padL + gw, y);
+          ctx.stroke();
+        }
+
+        let minV = Infinity, maxV = -Infinity;
+        visibleSamples.forEach((s) => {
+          visibleChs.forEach((ch) => {
+            const v = s.values[ch];
+            if (v === undefined) return;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          });
+        });
+        if (!Number.isFinite(minV)) return;
+        if (minV === maxV) {
+          minV -= 1; maxV += 1;
+        } else {
+          const sp = maxV - minV;
+          minV -= sp * 0.08; maxV += sp * 0.08;
+        }
+
+        ctx.fillStyle = "#8b949e";
+        ctx.font = '10px "Cascadia Code", Consolas, monospace';
+        ctx.fillText(fmtAxis(maxV), 6, padT + 9);
+        ctx.fillText(fmtAxis((maxV + minV) / 2), 6, padT + gh / 2 + 3);
+        ctx.fillText(fmtAxis(minV), 6, padT + gh);
+
+        visibleChs.forEach((ch) => {
+          ctx.strokeStyle = COLORS[ch % COLORS.length];
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          let started = false;
+          for (let i = 0; i < n; i += drawStride) {
+            const v = visibleSamples[i].values[ch];
+            if (v === undefined) continue;
+            const x = padL + (n > 1 ? i * xStep : gw / 2);
+            const y = padT + gh - ((v - minV) / (maxV - minV)) * gh;
+            if (!started) { ctx.moveTo(x, y); started = true; }
+            else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        });
+      }
+
+      bc.onmessage = (e) => {
+        const msg = e.data || {};
+        if (msg.type === "sync") {
+          mode = (msg.mode || "UART").toUpperCase();
+          modeBadge.textContent = mode;
+          samples = Array.isArray(msg.samples) ? msg.samples : [];
+          units = Array.isArray(msg.units) ? msg.units : [];
+          windowSize = msg.windowSize || 100;
+          if (msg.rangeMode) rangeModeSel.value = msg.rangeMode;
+          if (msg.scaleMode) scaleModeSel.value = msg.scaleMode;
+          updateCountLabel();
+          renderLegend();
+          draw();
+        } else if (msg.type === "sample" && msg.sample) {
+          if (msg.mode) {
+            mode = msg.mode.toUpperCase();
+            modeBadge.textContent = mode;
+          }
+          if (Array.isArray(msg.units)) units = msg.units;
+          windowSize = msg.windowSize || windowSize;
+          samples.push(msg.sample);
+          if (samples.length > 50000) samples.shift();
+          updateCountLabel();
+          renderLegend();
+          draw();
+        } else if (msg.type === "units") {
+          units = Array.isArray(msg.units) ? msg.units : [];
+          renderLegend();
+        } else if (msg.type === "clear") {
+          samples = [];
+          updateCountLabel();
+          legendEl.innerHTML = "";
+          draw();
+        } else if (msg.type === "mode") {
+          mode = (msg.mode || "UART").toUpperCase();
+          modeBadge.textContent = mode;
+        }
+      };
+
+      rangeModeSel.addEventListener("change", () => {
+        updateCountLabel();
+        draw();
+      });
+      scaleModeSel.addEventListener("change", draw);
+      clearBtn.addEventListener("click", () => {
+        samples = [];
+        sampleCountEl.textContent = "0 samples";
+        legendEl.innerHTML = "";
+        draw();
+        bc.postMessage({ type: "clear_from_popout" });
+      });
+      exportBtn.addEventListener("click", () => {
+        if (samples.length === 0) return;
+        const maxCh = Math.max(...samples.map((s) => s.values.length));
+        const header = [
+          "timestamp",
+          ...Array.from({ length: maxCh }, (_, i) => (units[i] ? `CH${i} (${units[i]})` : `CH${i}`)),
+        ].join(",");
+        const rows = samples.map((s) => [s.tsLabel, ...s.values].join(","));
+        const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `plot_${mode.toLowerCase()}_${Date.now()}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      window.addEventListener("resize", draw);
+      bc.postMessage({ type: "request_sync" });
+      draw();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RP2040 Protocol Tester — UART</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">RP2040 Protocol Tester</span>
+    </div>
+
+    <nav class="protocol-tabs" aria-label="Protocol modes">
+      <button class="tab-btn active" type="button" data-mode="uart">UART</button>
+      <button class="tab-btn" type="button" data-mode="spi">SPI</button>
+      <button class="tab-btn" type="button" data-mode="i2c">I2C</button>
+    </nav>
+
+    <div class="conn-bar">
+      <label for="port-select" class="sr-only">Serial Port</label>
+      <select id="port-select" class="input-ctrl port-select">
+        <option value="">Scanning ports...</option>
+      </select>
+      <button id="refresh-ports-btn" class="btn btn-secondary" type="button" title="Refresh COM ports">Refresh</button>
+      <button id="connect-btn" class="btn btn-primary" type="button">Connect</button>
+      <div class="status-pill" id="conn-status-pill">
+        <span class="status-led disconnected" id="conn-led"></span>
+        <span id="conn-text">Disconnected</span>
+      </div>
+      <span class="chip fw-chip hidden" id="fw-version-badge" title="Verified RP2040 firmware version"></span>
+    </div>
+  </header>
+
+  <div id="toast-banner" class="toast hidden" role="alert"></div>
+
+  <main class="workspace">
+    <!-- Left UART Configuration Panel -->
+    <aside class="panel config-panel" id="uart-config-panel">
+      <div class="panel-header">
+        <h2>UART Settings</h2>
+        <span class="chip" id="actual-baud-badge" title="Actual RP2040 UART clock baud">Actual: --</span>
+      </div>
+
+      <form id="uart-config-form" class="config-form">
+        <div class="form-row">
+          <label for="cfg-port">Peripheral</label>
+          <select id="cfg-port" class="input-ctrl">
+            <option value="0">UART0</option>
+            <option value="1" selected>UART1</option>
+          </select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="cfg-tx">TX Pin</label>
+            <select id="cfg-tx" class="input-ctrl"></select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-rx">RX Pin</label>
+            <select id="cfg-rx" class="input-ctrl"></select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="cfg-tx-inv">TX Polarity</label>
+            <select id="cfg-tx-inv" class="input-ctrl">
+              <option value="0">Standard</option>
+              <option value="1">Inverted</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-rx-inv">RX Polarity</label>
+            <select id="cfg-rx-inv" class="input-ctrl">
+              <option value="0">Standard</option>
+              <option value="1">Inverted</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="cfg-baud-preset">Baud Rate</label>
+          <select id="cfg-baud-preset" class="input-ctrl">
+            <option value="300">300</option>
+            <option value="1200">1200</option>
+            <option value="2400">2400</option>
+            <option value="4800">4800</option>
+            <option value="9600">9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
+            <option value="57600">57600</option>
+            <option value="115200" selected>115200</option>
+            <option value="230400">230400</option>
+            <option value="460800">460800</option>
+            <option value="921600">921600</option>
+            <option value="1000000">1000000</option>
+            <option value="custom">Custom...</option>
+          </select>
+        </div>
+
+        <div class="form-row" id="custom-baud-row">
+          <label for="cfg-baud-custom">Baud Value (bps)</label>
+          <input id="cfg-baud-custom" class="input-ctrl" type="number" min="300" max="3000000" value="115200" />
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label for="cfg-data-bits">Data</label>
+            <select id="cfg-data-bits" class="input-ctrl">
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8" selected>8</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-parity">Parity</label>
+            <select id="cfg-parity" class="input-ctrl">
+              <option value="N" selected>None</option>
+              <option value="E">Even</option>
+              <option value="O">Odd</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-stop-bits">Stop</label>
+            <select id="cfg-stop-bits" class="input-ctrl">
+              <option value="1" selected>1</option>
+              <option value="2">2</option>
+            </select>
+          </div>
+        </div>
+
+        <button id="apply-cfg-btn" class="btn btn-primary full-width" type="submit" disabled>
+          Apply Settings
+        </button>
+      </form>
+
+      <div class="pinout-hint">
+        <div class="hint-title">Active RP2040 UART Pins</div>
+        <div id="pinout-summary" class="hint-body">UART1: TX = GPIO4, RX = GPIO5</div>
+      </div>
+    </aside>
+
+    <!-- Left SPI Configuration Panel -->
+    <aside class="panel config-panel hidden" id="spi-config-panel">
+      <div class="panel-header">
+        <h2>SPI Master Settings</h2>
+        <span class="chip" id="spi-actual-baud-badge" title="Actual RP2040 SPI clock speed">Actual: --</span>
+      </div>
+
+      <form id="spi-config-form" class="config-form">
+        <div class="form-row">
+          <label for="spi-cfg-port">Peripheral</label>
+          <select id="spi-cfg-port" class="input-ctrl">
+            <option value="0" selected>SPI0</option>
+            <option value="1">SPI1</option>
+          </select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="spi-cfg-miso">MISO (RX)</label>
+            <select id="spi-cfg-miso" class="input-ctrl"></select>
+          </div>
+          <div class="form-row">
+            <label for="spi-cfg-mosi">MOSI (TX)</label>
+            <select id="spi-cfg-mosi" class="input-ctrl"></select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="spi-cfg-sck">SCK (CLK)</label>
+            <select id="spi-cfg-sck" class="input-ctrl"></select>
+          </div>
+          <div class="form-row">
+            <label for="spi-cfg-cs">CS (GPIO)</label>
+            <select id="spi-cfg-cs" class="input-ctrl"></select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="spi-cfg-mode">SPI Mode (CPOL / CPHA)</label>
+          <select id="spi-cfg-mode" class="input-ctrl">
+            <option value="0" selected>Mode 0 (CPOL=0, CPHA=0)</option>
+            <option value="1">Mode 1 (CPOL=0, CPHA=1)</option>
+            <option value="2">Mode 2 (CPOL=1, CPHA=0)</option>
+            <option value="3">Mode 3 (CPOL=1, CPHA=1)</option>
+          </select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="spi-cfg-cpol">Polarity (CPOL)</label>
+            <select id="spi-cfg-cpol" class="input-ctrl">
+              <option value="0" selected>0 (Idle Low)</option>
+              <option value="1">1 (Idle High)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="spi-cfg-cpha">Phase (CPHA)</label>
+            <select id="spi-cfg-cpha" class="input-ctrl">
+              <option value="0" selected>0 (1st Edge)</option>
+              <option value="1">1 (2nd Edge)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="spi-cfg-baud-preset">Clock Speed</label>
+          <select id="spi-cfg-baud-preset" class="input-ctrl">
+            <option value="10000">10 kHz</option>
+            <option value="50000">50 kHz</option>
+            <option value="100000">100 kHz</option>
+            <option value="250000">250 kHz</option>
+            <option value="500000">500 kHz</option>
+            <option value="1000000" selected>1 MHz</option>
+            <option value="2000000">2 MHz</option>
+            <option value="4000000">4 MHz</option>
+            <option value="8000000">8 MHz</option>
+            <option value="12000000">12 MHz</option>
+            <option value="25000000">25 MHz</option>
+            <option value="custom">Custom...</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="spi-cfg-baud-custom">Speed Value (Hz)</label>
+          <input id="spi-cfg-baud-custom" class="input-ctrl" type="number" min="10000" max="25000000" value="1000000" />
+        </div>
+
+        <div class="form-row">
+          <label for="spi-cfg-cs-pol">Chip Select Polarity</label>
+          <select id="spi-cfg-cs-pol" class="input-ctrl">
+            <option value="0" selected>Active Low</option>
+            <option value="1">Active High</option>
+          </select>
+        </div>
+
+        <button id="apply-spi-cfg-btn" class="btn btn-primary full-width" type="submit" disabled>
+          Apply SPI Settings
+        </button>
+      </form>
+
+      <div class="pinout-hint">
+        <div class="hint-title">Active RP2040 SPI Pins</div>
+        <div id="spi-pinout-summary" class="hint-body">SPI0: MISO=GP16, CS=GP17, SCK=GP18, MOSI=GP19</div>
+      </div>
+    </aside>
+
+    <!-- Left I2C Configuration Panel -->
+    <aside class="panel config-panel hidden" id="i2c-config-panel">
+      <div class="panel-header">
+        <h2>I2C Master Settings</h2>
+        <span class="chip" id="i2c-actual-baud-badge" title="Actual RP2040 I2C clock speed">Actual: --</span>
+      </div>
+
+      <form id="i2c-config-form" class="config-form">
+        <div class="form-row">
+          <label for="i2c-cfg-port">Peripheral</label>
+          <select id="i2c-cfg-port" class="input-ctrl">
+            <option value="0" selected>I2C0</option>
+            <option value="1">I2C1</option>
+          </select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="i2c-cfg-sda">SDA Pin</label>
+            <select id="i2c-cfg-sda" class="input-ctrl"></select>
+          </div>
+          <div class="form-row">
+            <label for="i2c-cfg-scl">SCL Pin</label>
+            <select id="i2c-cfg-scl" class="input-ctrl"></select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="i2c-cfg-baud-preset">Bus Speed</label>
+          <select id="i2c-cfg-baud-preset" class="input-ctrl">
+            <option value="10000">10 kHz</option>
+            <option value="50000">50 kHz</option>
+            <option value="100000" selected>100 kHz (Standard)</option>
+            <option value="400000">400 kHz (Fast)</option>
+            <option value="1000000">1 MHz (Fast+)</option>
+            <option value="custom">Custom...</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="i2c-cfg-baud-custom">Speed Value (Hz)</label>
+          <input id="i2c-cfg-baud-custom" class="input-ctrl" type="number" min="10000" max="1000000" value="100000" />
+        </div>
+
+        <div class="form-row">
+          <label for="i2c-cfg-pullups">Internal RP2040 Pull-ups</label>
+          <select id="i2c-cfg-pullups" class="input-ctrl">
+            <option value="1" selected>Enabled (~50 kΩ)</option>
+            <option value="0">Disabled (External only)</option>
+          </select>
+        </div>
+
+        <button id="apply-i2c-cfg-btn" class="btn btn-primary full-width" type="submit" disabled>
+          Apply I2C Settings
+        </button>
+      </form>
+
+      <div class="pinout-hint">
+        <div class="hint-title">Active RP2040 I2C Pins</div>
+        <div id="i2c-pinout-summary" class="hint-body">I2C0: SDA=GP8, SCL=GP9</div>
+      </div>
+    </aside>
+
+    <!-- Center Workspace (Active Protocol IO + Shared Data Plotter) -->
+    <div class="center-column">
+    <!-- Main UART TX / RX Workspace -->
+    <section class="io-column" id="uart-io-column">
+      <!-- TX Panel -->
+      <div class="panel tx-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>Transmit (TX)</h2>
+            <span class="counter" id="tx-counter">0 bytes</span>
+          </div>
+
+          <div class="toolbar">
+            <div class="seg-group" role="group" aria-label="TX input mode">
+              <button class="seg-btn active" type="button" data-tx-mode="ascii">ASCII</button>
+              <button class="seg-btn" type="button" data-tx-mode="hex">HEX</button>
+            </div>
+
+            <label class="inline-label" for="tx-line-ending">Ending</label>
+            <select id="tx-line-ending" class="input-ctrl compact">
+              <option value="none">None</option>
+              <option value="lf">LF (\n)</option>
+              <option value="cr">CR (\r)</option>
+              <option value="crlf" selected>CR+LF (\r\n)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="tx-compose">
+          <input
+            id="tx-input"
+            class="input-ctrl mono tx-input"
+            type="text"
+            placeholder="Type ASCII text to transmit (Enter to send)..."
+            autocomplete="off"
+          />
+          <button id="tx-send-btn" class="btn btn-accent" type="button" disabled>Send</button>
+        </div>
+
+        <div class="tx-extras">
+          <div class="extra-group">
+            <button id="tx-break-btn" class="btn btn-secondary" type="button" disabled>Send Break</button>
+            <input id="tx-break-ms" class="input-ctrl compact num-sm" type="number" min="1" max="1000" value="10" />
+            <span class="unit-label">ms</span>
+          </div>
+
+          <div class="extra-group">
+            <label class="toggle-label">
+              <input id="tx-repeat-chk" type="checkbox" disabled />
+              <span>Repeat every</span>
+            </label>
+            <input id="tx-repeat-ms" class="input-ctrl compact num-md" type="number" min="50" max="60000" value="1000" />
+            <span class="unit-label">ms</span>
+          </div>
+
+          <button id="tx-clear-log-btn" class="btn btn-ghost" type="button">Clear TX Log</button>
+        </div>
+
+        <div id="tx-log" class="terminal tx-log" aria-live="polite"></div>
+      </div>
+
+      <!-- RX Panel -->
+      <div class="panel rx-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>Receive (RX)</h2>
+            <span class="counter" id="rx-counter">0 bytes</span>
+          </div>
+
+          <div class="toolbar">
+            <button id="rx-toggle-btn" class="btn btn-success" type="button" disabled>Start Receive</button>
+
+            <div class="extra-group" title="Packet buffer size before emitting to GUI (1..512 bytes)">
+              <label class="inline-label" for="rx-buf-size">RX Buf</label>
+              <input id="rx-buf-size" class="input-ctrl compact num-sm" type="number" min="1" max="512" value="64" />
+              <span class="unit-label">B</span>
+              <button id="rx-buf-set-btn" class="btn btn-secondary" type="button" disabled>Set</button>
+            </div>
+
+            <div class="seg-group" role="group" aria-label="RX display mode">
+              <button class="seg-btn active" type="button" data-rx-view="ascii">ASCII</button>
+              <button class="seg-btn" type="button" data-rx-view="hex">HEX</button>
+              <button class="seg-btn" type="button" data-rx-view="both">HEX + ASCII</button>
+            </div>
+
+            <label class="toggle-label">
+              <input id="rx-ts-chk" type="checkbox" checked />
+              <span>Timestamps</span>
+            </label>
+
+            <label class="toggle-label">
+              <input id="rx-autoscroll-chk" type="checkbox" checked />
+              <span>Auto-scroll</span>
+            </label>
+
+            <button id="rx-flush-btn" class="btn btn-secondary" type="button" disabled>Flush HW</button>
+            <button id="rx-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+            <button id="rx-export-btn" class="btn btn-secondary" type="button">Export</button>
+          </div>
+        </div>
+
+        <div id="rx-terminal" class="terminal rx-terminal" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Main SPI Master Workspace -->
+    <section class="io-column hidden" id="spi-io-column">
+      <!-- SPI Command Panel -->
+      <div class="panel spi-cmd-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>SPI Command (Master)</h2>
+            <span class="chip" id="spi-cs-state-chip">CS: Idle</span>
+          </div>
+
+          <div class="toolbar">
+            <div class="seg-group" role="group" aria-label="SPI operation">
+              <button class="seg-btn" type="button" data-spi-op="write">Write</button>
+              <button class="seg-btn" type="button" data-spi-op="read">Read</button>
+              <button class="seg-btn active" type="button" data-spi-op="wr">Write &rarr; Read</button>
+              <button class="seg-btn" type="button" data-spi-op="xfer">Transfer</button>
+            </div>
+
+            <div class="seg-group" role="group" aria-label="SPI data format">
+              <button class="seg-btn active" type="button" data-spi-fmt="hex">HEX</button>
+              <button class="seg-btn" type="button" data-spi-fmt="ascii">ASCII</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="spi-form-body">
+          <div class="spi-fields-grid">
+            <div class="form-row" id="spi-tx-row">
+              <label for="spi-tx-input">Write Data (MOSI)</label>
+              <input
+                id="spi-tx-input"
+                class="input-ctrl mono"
+                type="text"
+                placeholder="HEX bytes e.g. 9F or 03 00 00 00 (Enter to execute)..."
+                value="9F"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="form-row" id="spi-read-len-row">
+              <label for="spi-read-len">Read Length (bytes)</label>
+              <input id="spi-read-len" class="input-ctrl" type="number" min="1" max="256" value="3" />
+            </div>
+
+            <div class="form-row" id="spi-dummy-row">
+              <label for="spi-dummy-byte">Dummy Byte</label>
+              <select id="spi-dummy-byte" class="input-ctrl mono">
+                <option value="0xFF" selected>0xFF</option>
+                <option value="0x00">0x00</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="tx-extras">
+            <button id="spi-exec-btn" class="btn btn-accent" type="button" disabled>Execute</button>
+
+            <label class="toggle-label" title="Keep CS asserted after this transfer">
+              <input id="spi-hold-cs-chk" type="checkbox" disabled />
+              <span>Hold CS</span>
+            </label>
+
+            <button id="spi-release-cs-btn" class="btn btn-secondary" type="button" disabled>Release CS</button>
+
+            <div class="extra-group">
+              <label class="toggle-label">
+                <input id="spi-repeat-chk" type="checkbox" disabled />
+                <span>Repeat every</span>
+              </label>
+              <input id="spi-repeat-ms" class="input-ctrl compact num-md" type="number" min="50" max="60000" value="1000" />
+              <span class="unit-label">ms</span>
+            </div>
+
+            <div class="extra-group">
+              <label class="inline-label" for="spi-preset-select">Preset</label>
+              <select id="spi-preset-select" class="input-ctrl compact">
+                <option value="">Custom...</option>
+                <option value="jedec">JEDEC ID (9F, R3)</option>
+                <option value="rdsr">Read Status (05, R1)</option>
+                <option value="wren">Write Enable (06)</option>
+                <option value="read4">Read 0x000000 (03 00 00 00, R16)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SPI Transaction Log Panel -->
+      <div class="panel spi-log-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>SPI Transaction Log</h2>
+            <span class="counter" id="spi-tx-counter">0 txns</span>
+          </div>
+
+          <div class="toolbar">
+            <div class="seg-group" role="group" aria-label="SPI log display mode">
+              <button class="seg-btn active" type="button" data-spi-view="hex">HEX</button>
+              <button class="seg-btn" type="button" data-spi-view="ascii">ASCII</button>
+              <button class="seg-btn" type="button" data-spi-view="both">HEX + ASCII</button>
+            </div>
+
+            <label class="toggle-label">
+              <input id="spi-ts-chk" type="checkbox" checked />
+              <span>Timestamps</span>
+            </label>
+
+            <label class="toggle-label">
+              <input id="spi-autoscroll-chk" type="checkbox" checked />
+              <span>Auto-scroll</span>
+            </label>
+
+            <button id="spi-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+            <button id="spi-export-btn" class="btn btn-secondary" type="button">Export</button>
+          </div>
+        </div>
+
+        <div id="spi-terminal" class="terminal rx-terminal" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Main I2C Master Workspace -->
+    <section class="io-column hidden" id="i2c-io-column">
+      <!-- I2C Scanner + Command Panel -->
+      <div class="panel i2c-cmd-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>I2C Scanner &amp; Command</h2>
+            <span class="chip" id="i2c-bus-status">Bus: Not scanned</span>
+          </div>
+
+          <div class="toolbar">
+            <button id="i2c-scan-btn" class="btn btn-success" type="button" disabled>Scan Bus (0x08–0x77)</button>
+
+            <div class="seg-group" role="group" aria-label="I2C operation">
+              <button class="seg-btn" type="button" data-i2c-op="write">Write</button>
+              <button class="seg-btn" type="button" data-i2c-op="read">Read</button>
+              <button class="seg-btn active" type="button" data-i2c-op="wr">Write &rarr; Read</button>
+            </div>
+
+            <div class="seg-group" role="group" aria-label="I2C data format">
+              <button class="seg-btn active" type="button" data-i2c-fmt="hex">HEX</button>
+              <button class="seg-btn" type="button" data-i2c-fmt="ascii">ASCII</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="i2c-scan-bar" id="i2c-scan-results">
+          <span class="scan-placeholder">Click <strong>Scan Bus</strong> to detect connected I2C addresses...</span>
+        </div>
+
+        <div class="spi-form-body">
+          <div class="i2c-fields-grid">
+            <div class="form-row">
+              <label for="i2c-addr-input">7-Bit Address</label>
+              <input id="i2c-addr-input" class="input-ctrl mono" type="text" value="0x69" placeholder="0x69" />
+            </div>
+
+            <div class="form-row" id="i2c-tx-row">
+              <label for="i2c-tx-input">Write Data / Register</label>
+              <input
+                id="i2c-tx-input"
+                class="input-ctrl mono"
+                type="text"
+                placeholder="HEX bytes e.g. 00 or 06 01 (Enter to execute)..."
+                value="00"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="form-row" id="i2c-read-len-row">
+              <label for="i2c-read-len">Read Length (bytes)</label>
+              <input id="i2c-read-len" class="input-ctrl" type="number" min="1" max="256" value="1" />
+            </div>
+          </div>
+
+          <div class="tx-extras">
+            <button id="i2c-exec-btn" class="btn btn-accent" type="button" disabled>Execute</button>
+
+            <label class="toggle-label" id="i2c-nostop-label" title="Omit STOP condition (for Write or Read)">
+              <input id="i2c-nostop-chk" type="checkbox" disabled />
+              <span>No-Stop</span>
+            </label>
+
+            <div class="extra-group">
+              <label class="toggle-label">
+                <input id="i2c-repeat-chk" type="checkbox" disabled />
+                <span>Repeat every</span>
+              </label>
+              <input id="i2c-repeat-ms" class="input-ctrl compact num-md" type="number" min="50" max="60000" value="500" />
+              <span class="unit-label">ms</span>
+            </div>
+
+            <div class="extra-group">
+              <label class="inline-label" for="i2c-preset-select">Preset</label>
+              <select id="i2c-preset-select" class="input-ctrl compact">
+                <option value="">Custom...</option>
+                <option value="icm_whoami">ICM-20948 WHO_AM_I (00, R1)</option>
+                <option value="icm_pwrmgmt">ICM-20948 PWR_MGMT_1 (06, R1)</option>
+                <option value="icm_wake">ICM-20948 Wake Up (W: 06 01)</option>
+                <option value="icm_burst">ICM-20948 Accel+Gyro+Temp (2D, R14)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- I2C Transaction Log Panel -->
+      <div class="panel i2c-log-panel">
+        <div class="panel-header">
+          <div class="header-left">
+            <h2>I2C Transaction Log</h2>
+            <span class="counter" id="i2c-tx-counter">0 txns</span>
+          </div>
+
+          <div class="toolbar">
+            <div class="seg-group" role="group" aria-label="I2C log display mode">
+              <button class="seg-btn active" type="button" data-i2c-view="hex">HEX</button>
+              <button class="seg-btn" type="button" data-i2c-view="ascii">ASCII</button>
+              <button class="seg-btn" type="button" data-i2c-view="both">HEX + ASCII</button>
+            </div>
+
+            <label class="toggle-label">
+              <input id="i2c-ts-chk" type="checkbox" checked />
+              <span>Timestamps</span>
+            </label>
+
+            <label class="toggle-label">
+              <input id="i2c-autoscroll-chk" type="checkbox" checked />
+              <span>Auto-scroll</span>
+            </label>
+
+            <button id="i2c-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+            <button id="i2c-export-btn" class="btn btn-secondary" type="button">Export</button>
+          </div>
+        </div>
+
+        <div id="i2c-terminal" class="terminal rx-terminal" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Shared Live Data Plotter -->
+    <section class="panel plotter-panel" id="plotter-panel">
+      <div class="panel-header">
+        <div class="header-left">
+          <h2>Live Data Plotter</h2>
+          <span class="chip" id="plot-mode-badge">UART</span>
+          <span class="counter" id="plot-sample-count">0 samples</span>
+        </div>
+
+        <div class="toolbar">
+          <select id="plot-range-mode" class="input-ctrl compact" title="Plot sample window or all samples">
+            <option value="window" selected>Sampled (Window)</option>
+            <option value="all">All (Totalize)</option>
+          </select>
+          <select id="plot-scale-mode" class="input-ctrl compact" title="Auto-scale mode">
+            <option value="stacked" selected>Per-Ch Auto</option>
+            <option value="shared">Shared Auto</option>
+          </select>
+          <button id="plot-toggle-btn" class="btn btn-success" type="button" disabled>Start Plot</button>
+          <button id="plot-clear-btn" class="btn btn-secondary" type="button">Clear</button>
+          <button id="plot-export-btn" class="btn btn-secondary" type="button">Export CSV</button>
+          <button id="plot-popout-btn" class="btn btn-secondary" type="button" title="Open plotter in a separate window">Pop Out</button>
+          <button id="plot-fullscreen-btn" class="btn btn-secondary" type="button" title="Toggle fullscreen plotter">Fullscreen</button>
+          <button id="plot-collapse-btn" class="btn btn-secondary" type="button">Collapse</button>
+        </div>
+      </div>
+
+      <div id="plot-body" class="plot-body">
+        <div id="plot-config-bar" class="plot-config-grid">
+          <div class="form-row">
+            <label for="plot-preset">Preset</label>
+            <select id="plot-preset" class="input-ctrl compact">
+              <option value="custom">Custom</option>
+              <option value="dps310_spi">DPS310 Pressure+Temp (SPI)</option>
+              <option value="dps310_i2c">DPS310 Pressure+Temp (I2C 0x77)</option>
+              <option value="icm_spi">ICM-20948 Accel XYZ (SPI)</option>
+              <option value="icm_i2c">ICM-20948 Accel XYZ (I2C 0x69)</option>
+              <option value="uart_ascii">UART ASCII Numbers</option>
+            </select>
+          </div>
+
+          <div class="form-row hidden" id="plot-i2c-addr-row">
+            <label for="plot-i2c-addr">I2C Addr</label>
+            <input id="plot-i2c-addr" class="input-ctrl compact mono" type="text" value="0x77" />
+          </div>
+
+          <div class="form-row" id="plot-init-hex-row">
+            <label for="plot-init-hex">Init Write (HEX)</label>
+            <input id="plot-init-hex" class="input-ctrl compact mono" type="text" placeholder="e.g. 08 07 (optional)" />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-poll-cmd">Poll Cmd (HEX / ASCII)</label>
+            <input id="plot-poll-cmd" class="input-ctrl compact mono" type="text" placeholder="e.g. 80 or empty for RX" />
+          </div>
+
+          <div class="form-row hidden" id="plot-read-len-row">
+            <label for="plot-read-len">Read Len (B)</label>
+            <input id="plot-read-len" class="input-ctrl compact" type="number" min="1" max="256" value="6" />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-interval-ms">Interval (ms)</label>
+            <input id="plot-interval-ms" class="input-ctrl compact" type="number" min="50" max="10000" value="100" />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-parser">Parser</label>
+            <select id="plot-parser" class="input-ctrl compact">
+              <option value="binary">Binary Frame</option>
+              <option value="ascii" selected>ASCII Numbers</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label for="plot-window">Window</label>
+            <input id="plot-window" class="input-ctrl compact" type="number" min="20" max="1000" value="100" />
+          </div>
+        </div>
+
+        <div id="plot-bin-opts" class="plot-bin-opts hidden">
+          <div class="form-row">
+            <label for="plot-type">Sample Type</label>
+            <select id="plot-type" class="input-ctrl compact">
+              <option value="uint8">uint8</option>
+              <option value="int8">int8</option>
+              <option value="uint16">uint16</option>
+              <option value="int16" selected>int16</option>
+              <option value="uint24">uint24</option>
+              <option value="int24">int24</option>
+              <option value="uint32">uint32</option>
+              <option value="int32">int32</option>
+              <option value="float32">float32</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label for="plot-endian">Endianness</label>
+            <select id="plot-endian" class="input-ctrl compact">
+              <option value="big" selected>Big-Endian</option>
+              <option value="little">Little-Endian</option>
+            </select>
+          </div>
+
+          <div class="form-row">
+            <label for="plot-offset">Offset (B)</label>
+            <input id="plot-offset" class="input-ctrl compact" type="number" min="0" max="255" value="0" />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-channels">Channels</label>
+            <input id="plot-channels" class="input-ctrl compact" type="number" min="1" max="6" value="2" />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-scale">Scale</label>
+            <input id="plot-scale" class="input-ctrl compact" type="number" step="any" value="1" />
+          </div>
+        </div>
+
+        <div id="plot-math-row" class="plot-math-row">
+          <div class="form-row">
+            <label for="plot-expr">Math Expression (optional, comma-separated — vars: ch0..ch5, b[])</label>
+            <input
+              id="plot-expr"
+              class="input-ctrl compact mono"
+              type="text"
+              placeholder="e.g. ch0/16384, ch1*0.1 - 40  or  (b[0]<<8)|b[1]"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="form-row">
+            <label for="plot-units">Units (comma-separated)</label>
+            <input
+              id="plot-units"
+              class="input-ctrl compact"
+              type="text"
+              placeholder="e.g. Pa, °C or g, g, g"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div id="plot-legend" class="plot-legend"></div>
+
+        <div class="plot-canvas-wrap">
+          <canvas id="plot-canvas"></canvas>
+        </div>
+      </div>
+    </section>
+    </div>
+
+    <!-- Right Pinout Panel -->
+    <aside class="panel pinout-panel">
+      <div class="panel-header">
+        <h2>Pinout</h2>
+        <span class="chip">RPi Pico (RP2040)</span>
+      </div>
+
+      <div class="pinout-legend" id="pinout-legend">
+        <span class="legend-item"><i class="dot dot-tx"></i>TX</span>
+        <span class="legend-item"><i class="dot dot-rx"></i>RX</span>
+        <span class="legend-item"><i class="dot dot-uart"></i>UART</span>
+        <span class="legend-item"><i class="dot dot-pwr"></i>PWR</span>
+        <span class="legend-item"><i class="dot dot-gnd"></i>GND</span>
+      </div>
+
+      <div class="pinout-scroll">
+        <div id="pico-pinout-board" class="pico-board" aria-label="Raspberry Pi Pico 40-pin pinout"></div>
+      </div>
+      <div class="pinout-footer" id="pinout-footer">Click any highlighted UART pin to assign TX / RX</div>
+    </aside>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

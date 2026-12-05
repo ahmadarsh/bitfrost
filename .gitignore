@@ -1,0 +1,29 @@
+# Firmware build outputs
+/build/
+Firmware/build/
+*.elf
+*.bin
+*.map
+*.dis
+*.hex
+
+# Rust build outputs & WebView2 runtime cache
+/rust_gui/
+Software/rust_gui/target/
+*.WebView2/
+
+# Python caches
+**/__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Editor / OS clutter
+.vscode/
+Thumbs.db
+.DS_Store
+
+# Explicitly track Release binaries (.exe, .dll, .uf2)
+!Release/
+!Release/*

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>BITFROST — Live Plotter</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell" style="grid-template-rows: 44px 1fr 24px">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-logo" src="/logo.jpg" alt="BITFROST" />
+        <span class="brand-name">BITFROST PLOTTER</span>
+        <span id="pop-mode" class="badge">SPI</span>
+        <span id="pop-count" class="mono" style="color:var(--muted);font-size:11px">0 samples</span>
+      </div>
+      <div class="toolbar">
+        <select id="pop-range" class="ctrl compact"><option value="window">Sampled (Window)</option><option value="all">All (Totalize)</option></select>
+        <select id="pop-scale" class="ctrl compact"><option value="stacked">Per-Ch Auto</option><option value="shared">Shared Auto</option></select>
+        <select id="pop-view" class="ctrl compact"><option value="wave">Waveform</option><option value="hist">Histogram</option><option value="both">Wave + Hist</option></select>
+        <input id="pop-bins" class="ctrl compact mono hidden" type="number" min="5" max="100" value="25" style="width:52px" />
+        <button id="pop-clear" class="btn">Clear</button>
+        <button id="pop-csv" class="btn btn-primary">Export CSV</button>
+      </div>
+    </header>
+
+    <main class="glass-card" style="gap:6px;min-height:0">
+      <div id="pop-legend" class="plot-legend"></div>
+      <div class="plot-stage" style="flex:1">
+        <div id="pop-wave-wrap" class="plot-wave-wrap"><canvas id="pop-wave"></canvas></div>
+        <div id="pop-hist-wrap" class="plot-hist-wrap hidden"><canvas id="pop-hist"></canvas></div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span class="toast-msg">Synced live stream from BITFROST</span>
+      <span class="credit">Cooked by Arsh Ahmad</span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const sendIpc = (o) => window.ipc && window.ipc.postMessage(JSON.stringify(o));
+      const COLORS = ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#facc15", "#fb7185"];
+      const FILLS = [
+        ["rgba(56,189,248,0.28)", "rgba(56,189,248,0.01)"],
+        ["rgba(52,211,153,0.28)", "rgba(52,211,153,0.01)"],
+        ["rgba(251,191,36,0.28)", "rgba(251,191,36,0.01)"],
+        ["rgba(167,139,250,0.28)", "rgba(167,139,250,0.01)"],
+        ["rgba(250,204,21,0.28)", "rgba(250,204,21,0.01)"],
+        ["rgba(251,113,133,0.28)", "rgba(251,113,133,0.01)"],
+      ];
+      let samples = [], units = [], windowSize = 100, hidden = new Set(), mode = "spi";
+      const $ = (id) => document.getElementById(id);
+      const fmtAxis = (v) => Math.abs(v) >= 1000 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+      const visible = () => $("pop-range").value === "all" ? samples : samples.slice(-windowSize);
+
+      function updateView() {
+        const k = $("pop-view").value;
+        $("pop-bins").classList.toggle("hidden", k === "wave");
+        $("pop-wave-wrap").classList.toggle("hidden", k === "hist");
+        $("pop-hist-wrap").classList.toggle("hidden", k === "wave");
+        drawAll();
+      }
+      function updateCount() {
+        const tot = samples.length;
+        $("pop-count").textContent = $("pop-range").value === "all" ? `${tot} samples (All)` : (tot > windowSize ? `${windowSize} / ${tot} samples` : `${tot} samples`);
+      }
+      function renderLegend() {
+        const box = $("pop-legend"); box.innerHTML = "";
+        if (!samples.length) return;
+        const latest = samples[samples.length - 1].values;
+        latest.forEach((v, i) => {
+          const b = document.createElement("button");
+          b.className = "ch-pill" + (hidden.has(i) ? " muted" : "");
+          const fmt = Math.abs(v) >= 1000 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(3);
+          const u = units[i] ? ` ${units[i]}` : "";
+          b.innerHTML = `<i class="ch-dot" style="background:${COLORS[i % 6]}"></i><span>CH${i}: ${fmt}${u}</span>`;
+          b.addEventListener("click", () => { hidden.has(i) ? hidden.delete(i) : hidden.add(i); renderLegend(); drawAll(); });
+          box.appendChild(b);
+        });
+      }
+
+      function drawWave() {
+        const canvas = $("pop-wave"), wrap = canvas.parentElement;
+        const w = wrap.clientWidth, h = wrap.clientHeight; if (w <= 10 || h <= 10) return;
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+        const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+        const vis = visible(); if (!vis.length) return;
+        let maxCh = 0; vis.forEach((s) => maxCh = Math.max(maxCh, s.values.length));
+        const chs = []; for (let c = 0; c < maxCh; c++) if (!hidden.has(c)) chs.push(c);
+        if (!chs.length) return;
+
+        const padL = 56, padR = 12, gw = Math.max(10, w - padL - padR), n = vis.length;
+        const xStep = n > 1 ? gw / (n - 1) : gw, stride = Math.max(1, Math.floor(n / (gw * 2)));
+        const gap = 8, laneH = Math.max(28, (h - gap * (chs.length + 1)) / chs.length);
+        chs.forEach((ch, idx) => {
+          const top = gap + idx * (laneH + gap);
+          let minV = Infinity, maxV = -Infinity;
+          for (let i = 0; i < n; i++) { const v = vis[i].values[ch]; if (v !== undefined) { if (v < minV) minV = v; if (v > maxV) maxV = v; } }
+          if (!Number.isFinite(minV)) return;
+          if (minV === maxV) { minV -= 1; maxV += 1; } else { const sp = maxV - minV; minV -= sp * 0.12; maxV += sp * 0.12; }
+
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.08)"; ctx.lineWidth = 1;
+          for (let g = 0; g <= 2; g++) { const gy = top + (laneH * g) / 2; ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(padL + gw, gy); ctx.stroke(); }
+          for (let gx = 0; gx <= 6; gx++) { const x = padL + (gw * gx) / 6; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, top + laneH); ctx.stroke(); }
+
+          const col = COLORS[ch % 6], fillCols = FILLS[ch % 6];
+          ctx.fillStyle = col; ctx.font = '10px "Cascadia Code", monospace'; ctx.fillText(`CH${ch}`, 4, top + laneH / 2 + 3);
+          ctx.fillStyle = "#7c8ca6"; ctx.fillText(fmtAxis(maxV), 4, top + 10); ctx.fillText(fmtAxis(minV), 4, top + laneH - 2);
+
+          ctx.save(); ctx.beginPath(); ctx.rect(padL, top, gw, laneH); ctx.clip();
+          const pts = [];
+          for (let i = 0; i < n; i += stride) {
+            const v = vis[i].values[ch];
+            if (v !== undefined) pts.push([padL + (n > 1 ? i * xStep : gw / 2), top + laneH - ((v - minV) / (maxV - minV)) * laneH]);
+          }
+          if (pts.length) {
+            const grad = ctx.createLinearGradient(0, top, 0, top + laneH);
+            grad.addColorStop(0, fillCols[0]); grad.addColorStop(1, fillCols[1]);
+            ctx.beginPath(); ctx.moveTo(pts[0][0], top + laneH); pts.forEach(([x, y]) => ctx.lineTo(x, y));
+            ctx.lineTo(pts[pts.length - 1][0], top + laneH); ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+            ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.shadowColor = col; ctx.shadowBlur = 7;
+            ctx.beginPath(); pts.forEach(([x, y], pi) => pi === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)); ctx.stroke();
+          }
+          ctx.restore();
+        });
+      }
+
+      function drawHist() {
+        const canvas = $("pop-hist"), wrap = canvas.parentElement;
+        const w = wrap.clientWidth, h = wrap.clientHeight; if (w <= 10 || h <= 10) return;
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+        const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+        const vis = visible(); if (!vis.length) return;
+        let maxCh = 0; vis.forEach((s) => maxCh = Math.max(maxCh, s.values.length));
+        const chs = []; for (let c = 0; c < maxCh; c++) if (!hidden.has(c)) chs.push(c);
+        const nBins = Math.min(100, Math.max(5, Number($("pop-bins").value) || 25));
+        const gap = 8, laneH = Math.max(40, (h - gap * (chs.length + 1)) / chs.length);
+        const padL = 32, padR = 8, gw = Math.max(20, w - padL - padR);
+
+        chs.forEach((ch, idx) => {
+          const vals = vis.map((s) => s.values[ch]).filter(Number.isFinite); if (!vals.length) return;
+          let min = Infinity, max = -Infinity, sum = 0; vals.forEach((v) => { if (v < min) min = v; if (v > max) max = v; sum += v; });
+          const mean = sum / vals.length, std = Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / vals.length), span = max - min;
+          const counts = new Array(span <= 1e-12 ? 1 : nBins).fill(0);
+          if (span <= 1e-12) counts[0] = vals.length;
+          else vals.forEach((v) => { let i = Math.floor(((v - min) / span) * nBins); counts[Math.min(nBins - 1, Math.max(0, i))]++; });
+
+          const top = gap + idx * (laneH + gap), col = COLORS[ch % 6], fillCols = FILLS[ch % 6], u = units[ch] ? ` ${units[ch]}` : "";
+          ctx.fillStyle = col; ctx.font = '10.5px "Cascadia Code", monospace';
+          ctx.fillText(`CH${ch} μ=${mean.toFixed(2)}${u} σ=${std.toFixed(2)}`, padL, top + 10);
+          const barTop = top + 15, barH = Math.max(14, laneH - 28), maxC = Math.max(1, ...counts), bw = gw / counts.length;
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.08)"; ctx.beginPath(); ctx.moveTo(padL, barTop + barH); ctx.lineTo(padL + gw, barTop + barH); ctx.stroke();
+          const grad = ctx.createLinearGradient(0, barTop, 0, barTop + barH); grad.addColorStop(0, col + "bb"); grad.addColorStop(1, fillCols[0]);
+          ctx.fillStyle = grad;
+          counts.forEach((c, bi) => { if (c) { const bh = (c / maxC) * barH; ctx.fillRect(padL + bi * bw + 0.5, barTop + barH - bh, Math.max(1.5, bw - 1.5), bh); } });
+          ctx.fillStyle = "#7c8ca6"; ctx.font = '9.5px "Cascadia Code", monospace';
+          ctx.fillText(String(maxC), 2, barTop + 8); ctx.fillText(fmtAxis(min), padL, top + laneH - 2);
+          const ms = fmtAxis(max); ctx.fillText(ms, padL + gw - ctx.measureText(ms).width, top + laneH - 2);
+        });
+      }
+
+      function drawAll() {
+        const k = $("pop-view").value;
+        if (k === "wave" || k === "both") drawWave();
+        if (k === "hist" || k === "both") drawHist();
+      }
+
+      window.__bitfrostPopoutMsg = (msg) => {
+        if (msg.type === "sync") {
+          mode = msg.mode || "spi"; $("pop-mode").textContent = mode.toUpperCase();
+          samples = msg.samples || []; windowSize = msg.windowSize || 100; units = msg.units || [];
+          if (msg.rangeMode) $("pop-range").value = msg.rangeMode;
+          if (msg.scaleMode) $("pop-scale").value = msg.scaleMode;
+          if (msg.viewKind) $("pop-view").value = msg.viewKind;
+          if (msg.bins) $("pop-bins").value = String(msg.bins);
+          updateCount(); renderLegend(); updateView();
+        } else if (msg.type === "sample") {
+          samples.push(msg.sample); if (samples.length > 50000) samples.shift();
+          windowSize = msg.windowSize || windowSize; units = msg.units || units;
+          updateCount(); renderLegend(); drawAll();
+        } else if (msg.type === "clear") {
+          samples = []; $("pop-legend").innerHTML = ""; updateCount(); drawAll();
+        } else if (msg.type === "mode") {
+          mode = msg.mode; $("pop-mode").textContent = mode.toUpperCase();
+        } else if (msg.type === "units") {
+          units = msg.units || []; renderLegend(); drawAll();
+        } else if (msg.type === "settings") {
+          if (msg.rangeMode) $("pop-range").value = msg.rangeMode;
+          if (msg.scaleMode) $("pop-scale").value = msg.scaleMode;
+          if (msg.viewKind) $("pop-view").value = msg.viewKind;
+          if (msg.bins) $("pop-bins").value = String(msg.bins);
+          updateCount(); updateView();
+        }
+      };
+
+      $("pop-range").addEventListener("change", () => { updateCount(); drawAll(); });
+      $("pop-scale").addEventListener("change", drawAll);
+      $("pop-view").addEventListener("change", updateView);
+      $("pop-bins").addEventListener("input", drawAll);
+      $("pop-clear").addEventListener("click", () => sendIpc({ action: "to_main", payload: { type: "clear" } }));
+      $("pop-csv").addEventListener("click", () => {
+        if (!samples.length) return;
+        const maxCh = Math.max(...samples.map((s) => s.values.length));
+        const header = ["timestamp", ...Array.from({ length: maxCh }, (_, i) => units[i] ? `CH${i} (${units[i]})` : `CH${i}`)].join(",");
+        const rows = samples.map((s) => [s.tsLabel, ...s.values].join(","));
+        sendIpc({ action: "save_file", filename: `bitfrost_${mode}_popout.csv`, content: [header, ...rows].join("\n") });
+      });
+      window.addEventListener("resize", drawAll);
+      sendIpc({ action: "to_main", payload: { type: "request_sync" } });
+    })();
+  </script>
+</body>
+</html>
